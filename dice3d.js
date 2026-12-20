@@ -2,24 +2,12 @@
 import * as THREE from 'three';
 import { RoundedBoxGeometry } from './vendor/RoundedBoxGeometry.js';
 import * as CANNON from './vendor/cannon-es.js';
-import { drawFace } from './faces.js?v=6';
-import { DiceSound } from './sounds.js?v=6';
+import { drawFace } from './faces.js?v=11';
+import { DiceSound } from './sounds.js?v=11';
 
-// Plateau octogonal, mesuré sur l'image img/plateau-dessus.jpg (coordonnées en pixels)
-const TRAY = {
-  img: [689, 653], center: [345, 326.5],
-  outer: [[682, 476], [512, 646], [177, 646], [7, 476], [7, 178], [178, 7], [512, 7], [682, 177]],
-  felt: [[626, 446], [481, 591], [208, 591], [64, 447], [64, 205], [207, 62], [482, 62], [626, 206]],
-};
-const S = 0.015;                 // unités 3D par pixel de l'image (un dé = 1)
-const RIM_TOP = 1.1, RIM_BOTTOM = -0.75;
-const toWorld = ([x, y]) => [(x - TRAY.center[0]) * S, (y - TRAY.center[1]) * S]; // -> [x, z]
-const uvOf = (x, z) => [(x / S + TRAY.center[0]) / TRAY.img[0], 1 - (z / S + TRAY.center[1]) / TRAY.img[1]];
-const FELT = TRAY.felt.map(toWorld);
-const OUTER = TRAY.outer.map(toWorld).map(([x, z]) => [x * 0.988, z * 0.988]); // léger retrait : évite le fond blanc de l'image
-const HALF_W = Math.max(...FELT.map((p) => p[0]));
-const EXT_X = Math.max(...OUTER.map((p) => Math.abs(p[0])));
-const EXT_Z = Math.max(...OUTER.map((p) => Math.abs(p[1])));
+// Zone de jeu nominale (unités 3D, un dé = 1) : la caméra la cadre entièrement, l'écran peut en montrer plus
+const VIEW_W = 10.7, VIEW_H = 10.2;
+const FELT_COLOR = '#245f3d';    // vert du tapis (repris du feutre du plateau d'origine)
 // ordre des faces d'une BoxGeometry : +x, -x, +y, -y, +z, -z
 const FACE_VALUES = [1, 6, 2, 5, 3, 4];
 const FACE_NORMALS = [
@@ -36,13 +24,38 @@ const REST = {
 
 const rand = (a, b) => a + Math.random() * (b - a);
 const MIX_STYLES = ['P1', 'N1', 'M'];
+const FACE_BG = { P1: '#f7f7f9', N1: '#f7f7f9', M: '#f0f0f0' }; // mêmes fonds que faces.js
+const FADE_DELAY = 0, FADE_DURATION = 2000;  // ms : l'effacement commence à l'arrêt et dure 2 s
 
-const loadTex = (name) => {
-  const t = new THREE.TextureLoader().load(new URL(`./img/${name}`, import.meta.url).href);
+// texture de feutre : fines fibres et légères nuances, répétée sur tout le sol
+function feltTexture() {
+  const N = 512;
+  const c = document.createElement('canvas');
+  c.width = c.height = N;
+  const g = c.getContext('2d');
+  g.fillStyle = FELT_COLOR;
+  g.fillRect(0, 0, N, N);
+  for (let i = 0; i < 60; i++) {         // nuances douces
+    const x = Math.random() * N, y = Math.random() * N, r = 40 + Math.random() * 90;
+    const grd = g.createRadialGradient(x, y, 0, x, y, r);
+    const a = Math.random() * 0.05;
+    grd.addColorStop(0, Math.random() < 0.5 ? `rgba(0,0,0,${a})` : `rgba(255,255,255,${a * 0.6})`);
+    grd.addColorStop(1, 'rgba(0,0,0,0)');
+    g.fillStyle = grd;
+    for (const dx of [-N, 0, N]) for (const dy of [-N, 0, N]) { g.save(); g.translate(dx, dy); g.fillRect(x - r, y - r, 2 * r, 2 * r); g.restore(); }
+  }
+  const img = g.getImageData(0, 0, N, N);    // grain
+  for (let i = 0; i < img.data.length; i += 4) {
+    const n = (Math.random() - 0.5) * 14;
+    img.data[i] += n; img.data[i + 1] += n; img.data[i + 2] += n;
+  }
+  g.putImageData(img, 0, 0);
+  const t = new THREE.CanvasTexture(c);
+  t.wrapS = t.wrapT = THREE.RepeatWrapping;
+  t.repeat.set(10, 10);
   t.colorSpace = THREE.SRGBColorSpace;
   return t;
-};
-const v2 = ([x, z]) => new THREE.Vector2(x, -z); // plan xz -> forme 2D (tournée ensuite de -90° autour de x)
+}
 
 export class DiceTable {
   constructor(container) {
@@ -53,6 +66,8 @@ export class DiceTable {
     this.textures = {};      // cache par style
     this.rolling = false;
     this.sound = true;
+    this.size = 1;           // taille des dés (1 = normale, 2 = double)
+    this.insetBottom = 0;    // hauteur (px) cachée en bas de l'écran par la barre de boutons
     this.audio = new DiceSound('E');
 
     // --- rendu
@@ -66,7 +81,7 @@ export class DiceTable {
     container.appendChild(r.domElement);
 
     this.scene = new THREE.Scene();
-    this.scene.background = new THREE.Color('#151a24');
+    this.scene.background = new THREE.Color(FELT_COLOR);
     this.camera = new THREE.PerspectiveCamera(38, 1, 0.1, 100);
 
     this.scene.add(new THREE.HemisphereLight('#ffffff', '#334433', 1.2));
@@ -74,59 +89,16 @@ export class DiceTable {
     sun.position.set(-4, 12, 5);
     sun.castShadow = true;
     sun.shadow.mapSize.set(2048, 2048);
-    Object.assign(sun.shadow.camera, { left: -8, right: 8, top: 8, bottom: -8, near: 1, far: 30 });
+    Object.assign(sun.shadow.camera, { left: -14, right: 14, top: 14, bottom: -14, near: 1, far: 40 });
     sun.shadow.radius = 4;
     sun.shadow.bias = -0.0005;
     this.scene.add(sun);
 
-    // --- plateau : le dessus reprend l'image vue de dessus, les côtés le bois de la vue de profil
-    const topTex = loadTex('plateau-dessus.jpg');
-    topTex.anisotropy = r.capabilities.getMaxAnisotropy();
-    const sideTex = loadTex('plateau-cote.jpg');
-    sideTex.wrapS = THREE.MirroredRepeatWrapping;
-    const topMat = new THREE.MeshBasicMaterial({ map: topTex, toneMapped: false });
-    const sideMat = new THREE.MeshStandardMaterial({ map: sideTex, roughness: 0.7 });
-
-    const rimShape = new THREE.Shape(OUTER.map(v2));
-    rimShape.holes.push(new THREE.Path(FELT.map(v2)));
-    const depth = RIM_TOP - RIM_BOTTOM;
-    const uvGen = {
-      generateTopUV: (g, v, a, b, c) => [a, b, c].map((i) => new THREE.Vector2(...uvOf(v[i * 3], -v[i * 3 + 1]))),
-      generateSideWallUV: (g, v, a, b, c, d) => {
-        const useX = Math.abs(v[a * 3 + 1] - v[b * 3 + 1]) < Math.abs(v[a * 3] - v[b * 3]);
-        return [a, b, c, d].map((i) => new THREE.Vector2(v[i * 3 + (useX ? 0 : 1)] / 3.2, v[i * 3 + 2] / depth));
-      },
-    };
-    const rim = new THREE.Mesh(
-      new THREE.ExtrudeGeometry(rimShape, { depth, bevelEnabled: false, UVGenerator: uvGen }),
-      [topMat, sideMat]
-    );
-    rim.rotation.x = -Math.PI / 2;
-    rim.position.y = RIM_BOTTOM;
-    rim.castShadow = true;
-    this.scene.add(rim);
-
-    // paroi intérieure en feutre (couvre le bois côté intérieur)
-    const wallPos = [], wallUv = [];
-    FELT.forEach((p, i) => {
-      const q = FELT[(i + 1) % FELT.length];
-      const pin = [p[0] * 0.985, p[1] * 0.985], qin = [q[0] * 0.985, q[1] * 0.985]; // échantillonne le feutre, pas la dorure
-      const quad = [[p, 0], [q, 0], [q, RIM_TOP], [p, 0], [q, RIM_TOP], [p, RIM_TOP]];
-      for (const [pt, y] of quad) {
-        wallPos.push(pt[0] * 0.999, y, pt[1] * 0.999);
-        wallUv.push(...uvOf(...(pt === p ? pin : qin)));
-      }
-    });
-    const wallGeo = new THREE.BufferGeometry();
-    wallGeo.setAttribute('position', new THREE.Float32BufferAttribute(wallPos, 3));
-    wallGeo.setAttribute('uv', new THREE.Float32BufferAttribute(wallUv, 2));
-    this.scene.add(new THREE.Mesh(wallGeo, new THREE.MeshBasicMaterial({ map: topTex, toneMapped: false, side: THREE.DoubleSide, color: '#c8c8c8' })));
-
-    // fond du plateau (feutre de l'image) + capteur d'ombres des dés
-    const floorGeo = new THREE.ShapeGeometry(new THREE.Shape(FELT.map(v2)));
-    const fp = floorGeo.attributes.position, fuv = floorGeo.attributes.uv;
-    for (let i = 0; i < fp.count; i++) fuv.setXY(i, ...uvOf(fp.getX(i), -fp.getY(i)));
-    const floor = new THREE.Mesh(floorGeo, topMat);
+    // --- tapis vert sur tout le fond (couleur exacte, sans éclairage) + capteur d'ombres des dés
+    const feltTex = feltTexture();
+    feltTex.anisotropy = r.capabilities.getMaxAnisotropy();
+    const floorGeo = new THREE.PlaneGeometry(80, 80);
+    const floor = new THREE.Mesh(floorGeo, new THREE.MeshBasicMaterial({ map: feltTex, toneMapped: false }));
     floor.rotation.x = -Math.PI / 2;
     this.scene.add(floor);
     const shadowCatcher = new THREE.Mesh(floorGeo, new THREE.ShadowMaterial({ opacity: 0.4 }));
@@ -134,12 +106,6 @@ export class DiceTable {
     shadowCatcher.position.y = 0.003;
     shadowCatcher.receiveShadow = true;
     this.scene.add(shadowCatcher);
-    // ombre du plateau sur le fond
-    const ground = new THREE.Mesh(new THREE.PlaneGeometry(60, 60), new THREE.ShadowMaterial({ opacity: 0.35 }));
-    ground.rotation.x = -Math.PI / 2;
-    ground.position.y = RIM_BOTTOM;
-    ground.receiveShadow = true;
-    this.scene.add(ground);
 
     // --- physique
     const world = (this.world = new CANNON.World({ gravity: new CANNON.Vec3(0, -40, 0) }));
@@ -151,7 +117,7 @@ export class DiceTable {
     const matWall = new CANNON.Material('wall');
     world.addContactMaterial(new CANNON.ContactMaterial(this.matDie, matFloor, { friction: 0.28, restitution: 0.32 }));
     world.addContactMaterial(new CANNON.ContactMaterial(this.matDie, matWall, { friction: 0.1, restitution: 0.55 }));
-    world.addContactMaterial(new CANNON.ContactMaterial(this.matDie, this.matDie, { friction: 0.2, restitution: 0.4 }));
+    world.addContactMaterial(new CANNON.ContactMaterial(this.matDie, this.matDie, { friction: 0.12, restitution: 0.4 }));
 
     const plane = (mat, pos, axis, angle) => {
       const b = new CANNON.Body({ mass: 0, material: mat, shape: new CANNON.Plane() });
@@ -160,19 +126,13 @@ export class DiceTable {
       world.addBody(b);
     };
     plane(matFloor, [0, 0, 0], [1, 0, 0], -Math.PI / 2);
-    // 8 bords qui suivent l'octogone du feutre (normale vers l'intérieur)
-    FELT.forEach((p, i) => {
-      const q = FELT[(i + 1) % FELT.length];
-      let nx = q[1] - p[1], nz = -(q[0] - p[0]);
-      const len = Math.hypot(nx, nz);
-      nx /= len; nz /= len;
-      if (nx * p[0] + nz * p[1] > 0) { nx = -nx; nz = -nz; }
+    // 4 bords invisibles, recalés sur les bords de l'écran (voir updateBounds)
+    this.walls = [0, 1, 2, 3].map(() => {
       const b = new CANNON.Body({ mass: 0, material: matWall, shape: new CANNON.Plane() });
-      b.position.set(p[0], 0, p[1]);
-      b.quaternion.setFromVectors(new CANNON.Vec3(0, 0, 1), new CANNON.Vec3(nx, 0, nz));
       world.addBody(b);
+      return b;
     });
-    plane(matWall, [0, 12, 0], [1, 0, 0], Math.PI / 2); // plafond invisible
+    plane(matWall, [0, 18, 0], [1, 0, 0], Math.PI / 2); // plafond invisible
 
     this.geometry = new RoundedBoxGeometry(1, 1, 1, 5, 0.12);
 
@@ -196,35 +156,104 @@ export class DiceTable {
     const dir = top ? new THREE.Vector3(0, 1, 0.0001) : new THREE.Vector3(0, 1, 0.62);
     dir.normalize();
     const tan = Math.tan(THREE.MathUtils.degToRad(this.camera.fov / 2));
-    const needW = 2 * EXT_X + 0.6, needH = (2 * EXT_Z + 0.6) * (top ? 1 : 1.08);
-    const d = Math.max(needW / (2 * tan * this.camera.aspect), needH / (2 * tan)) + RIM_TOP;
-    this.camera.position.copy(dir.multiplyScalar(d));
+    const needH = VIEW_H * (top ? 1 : 1.08);
+    const dist = Math.max(VIEW_W / (2 * tan * this.camera.aspect), needH / (2 * tan)) + 1;
+    this.camera.position.copy(dir.multiplyScalar(dist));
     this.camera.lookAt(0, 0, top ? 0 : 0.35);
     this.camera.updateProjectionMatrix();
+    this.updateBounds();
+  }
+
+  // 4 bords invisibles = les 4 côtés du champ de la caméra (la pyramide de vision).
+  // Un dé ne peut pas traverser un bord : même en l'air ou de travers, il reste donc entièrement à l'écran, quelle que soit sa taille.
+  updateBounds() {
+    if (!this.walls) return;
+    this.camera.updateMatrixWorld();
+    const ray = new THREE.Raycaster(), floor = new THREE.Plane(new THREE.Vector3(0, 1, 0), 0);
+    const dirAt = (x, y) => { ray.setFromCamera(new THREE.Vector2(x, y), this.camera); return ray.ray.direction.clone(); };
+    const hit = (x, y) => { ray.setFromCamera(new THREE.Vector2(x, y), this.camera); return ray.ray.intersectPlane(floor, new THREE.Vector3()); };
+    const h = this.container.clientHeight || 1;
+    const yB = -1 + (2 * this.insetBottom) / h;          // bas visible = haut de la barre de boutons
+    const C = this.camera.position;
+    const inside = hit(0, (1 + yB) / 2);                 // un point au centre de la zone visible
+    const corners = [dirAt(-1, yB), dirAt(-1, 1), dirAt(1, 1), dirAt(1, yB)]; // bas-g, haut-g, haut-d, bas-d
+    this.planes = [];
+    corners.forEach((a, k) => {
+      const b = corners[(k + 1) % 4];
+      const n = new THREE.Vector3().crossVectors(a, b).normalize();
+      if (n.dot(inside.clone().sub(C)) < 0) n.negate();   // normale vers l'intérieur
+      const p = C.clone().addScaledVector(n, 0.12 * this.size); // un peu rentré : absorbe le léger enfoncement lors des chocs rapides
+      const wall = this.walls[k];
+      wall.position.set(p.x, p.y, p.z);
+      wall.quaternion.setFromVectors(new CANNON.Vec3(0, 0, 1), new CANNON.Vec3(n.x, n.y, n.z));
+      this.planes.push({ n, p });
+    });
+  }
+
+  // distance (positive = dedans) d'un point aux bords invisibles, moins le rayon d'un dé
+  insideMargin(x, y, z) {
+    const q = new THREE.Vector3(x, y, z);
+    const r = this.size * Math.sqrt(3) / 2;               // rayon d'un dé, quelle que soit son orientation
+    return Math.min(...this.planes.map(({ n, p }) => n.dot(q.clone().sub(p)))) - r;
   }
 
   setView(v) { this.view = v; this.placeCamera(); }
 
-  async materials(style) {
+  setInsetBottom(px) {
+    this.insetBottom = px;
+    this.placeCamera();
+  }
+
+  // jeu de 6 textures d'un visuel (partagé entre les dés) + couleur de fond des faces
+  async faceSet(style) {
     if (!this.textures[style]) {
       this.textures[style] = Promise.all(FACE_VALUES.map(async (v) => {
         const tex = new THREE.CanvasTexture(await drawFace(v, style, 512));
         tex.colorSpace = THREE.SRGBColorSpace;
         tex.anisotropy = this.renderer.capabilities.getMaxAnisotropy();
-        return new THREE.MeshStandardMaterial({ map: tex, roughness: 0.32, metalness: 0 });
-      }));
+        return tex;
+      })).then((tex) => ({ tex, bg: new THREE.Color(FACE_BG[style]) }));
     }
     return this.textures[style];
+  }
+
+  // 6 matériaux propres à un dé : chaque face peut s'effacer (uFade 0 → 1) vers sa couleur de fond
+  dieMaterials() {
+    return FACE_VALUES.map(() => {
+      const m = new THREE.MeshStandardMaterial({ roughness: 0.32, metalness: 0 });
+      m.userData.fade = { value: 0 };
+      m.userData.bg = { value: new THREE.Color('#f7f7f9') };
+      m.onBeforeCompile = (sh) => {
+        sh.uniforms.uFade = m.userData.fade;
+        sh.uniforms.uBg = m.userData.bg;
+        sh.fragmentShader = 'uniform float uFade;\nuniform vec3 uBg;\n' + sh.fragmentShader.replace(
+          '#include <map_fragment>', '#include <map_fragment>\n\tdiffuseColor.rgb = mix(diffuseColor.rgb, uBg, uFade);');
+      };
+      m.customProgramCacheKey = () => 'de-effacable';
+      return m;
+    });
+  }
+
+  applySet(d, set) {
+    d.mats.forEach((m, i) => {
+      m.map = set.tex[i];
+      m.userData.bg.value.copy(set.bg);
+    });
+  }
+
+  setFade(d, value, keepTop) {
+    const top = keepTop ? this.topIndex(d) : -1;
+    d.mats.forEach((m, i) => (m.userData.fade.value = i === top ? 0 : value));
   }
 
   async setStyle(style) {
     this.style = style;
     if (style === 'mix') {
-      this.mixSets = await Promise.all(MIX_STYLES.map((s) => this.materials(s)));
+      this.mixSets = await Promise.all(MIX_STYLES.map((s) => this.faceSet(s)));
       this.shuffleMix();
     } else {
-      const mats = await this.materials(style);
-      this.dice.forEach((d) => (d.mesh.material = mats));
+      const set = await this.faceSet(style);
+      this.dice.forEach((d) => this.applySet(d, set));
     }
   }
 
@@ -234,24 +263,26 @@ export class DiceTable {
     let bag = [];
     this.dice.forEach((d) => {
       if (!bag.length) bag = [...this.mixSets].sort(() => Math.random() - 0.5);
-      d.mesh.material = bag.pop();
+      this.applySet(d, bag.pop());
     });
   }
 
   async setCount(n) {
-    const mats = await this.materials(this.style === 'mix' ? 'P1' : this.style);
+    const set = await this.faceSet(this.style === 'mix' ? 'P1' : this.style);
     while (this.dice.length > n) {
       const d = this.dice.pop();
       this.scene.remove(d.mesh);
       this.world.removeBody(d.body);
     }
     while (this.dice.length < n) {
+      const mats = this.dieMaterials();
       const mesh = new THREE.Mesh(this.geometry, mats);
       mesh.castShadow = true;
+      mesh.scale.setScalar(this.size);
       this.scene.add(mesh);
       const body = new CANNON.Body({
-        mass: 1, material: this.matDie, shape: new CANNON.Box(new CANNON.Vec3(0.5, 0.5, 0.5)),
-        linearDamping: 0.1, angularDamping: 0.12, sleepSpeedLimit: 0.12, sleepTimeLimit: 0.35,
+        mass: 1, material: this.matDie, shape: new CANNON.Box(new CANNON.Vec3(this.size / 2, this.size / 2, this.size / 2)),
+        linearDamping: 0.1, angularDamping: 0.12 + 0.08 * (this.size - 1), sleepSpeedLimit: 0.12 * this.size, sleepTimeLimit: 0.35,
       });
       body.addEventListener('collide', (e) => {
         if (!this.sound) return;
@@ -261,20 +292,66 @@ export class DiceTable {
         this.audio.impact(kind, Math.abs(e.contact.getImpactVelocityAlongNormal()));
       });
       this.world.addBody(body);
-      this.dice.push({ mesh, body });
+      const die = { mesh, body, mats };
+      this.applySet(die, set);
+      this.dice.push(die);
     }
-    // disposition au repos, alignés au centre
-    this.dice.forEach((d, i) => {
-      const x = (i - (n - 1) / 2) * 1.6;
+    this.dice.forEach((d) => {
       const q = new THREE.Quaternion().setFromEuler(REST[1 + Math.floor(Math.random() * 6)]);
-      d.body.position.set(x, 0.5, 0);
       d.body.quaternion.set(q.x, q.y, q.z, q.w);
+    });
+    this.layoutRest();
+    this.shuffleMix();
+    this.fadeAt = null;
+    this.dice.forEach((d) => this.setFade(d, 0)); // nouvelles faces du dessus : tout réafficher
+  }
+
+  // disposition au repos, en rangées centrées (garde l'orientation, donc les valeurs)
+  layoutRest() {
+    const s = this.size, n = this.dice.length;
+    const gap = 1.4 * s;
+    const perRow = Math.max(1, Math.min(n, Math.floor(7.4 / gap)));
+    const rows = Math.ceil(n / perRow);
+    this.dice.forEach((d, i) => {
+      const r = Math.floor(i / perRow);
+      const inRow = r < rows - 1 ? perRow : n - perRow * (rows - 1);
+      const c = i % perRow;
+      d.body.position.set((c - (inRow - 1) / 2) * gap, s / 2, (r - (rows - 1) / 2) * gap);
       d.body.velocity.setZero();
       d.body.angularVelocity.setZero();
       d.body.sleep();
       this.sync(d, true);
     });
-    this.shuffleMix();
+  }
+
+  // change la taille des dés (rendu et physique), sans changer leurs valeurs
+  setSize(s) {
+    this.size = s;
+    for (const d of this.dice) {
+      d.mesh.scale.setScalar(s);
+      const box = d.body.shapes[0];
+      box.halfExtents.set(s / 2, s / 2, s / 2);
+      box.updateConvexPolyhedronRepresentation();
+      box.updateBoundingSphereRadius();
+      d.body.updateBoundingRadius();
+      d.body.updateMassProperties();
+      d.body.aabbNeedsUpdate = true;
+      // les gros dés s'immobilisent un peu plus vite, comme des dés plus lourds
+      d.body.sleepSpeedLimit = 0.12 * s;
+      d.body.angularDamping = 0.12 + 0.08 * (s - 1);
+    }
+    this.updateBounds();
+    if (!this.rolling) this.layoutRest();
+  }
+
+  topIndex(d) {
+    const q = new THREE.Quaternion(d.body.quaternion.x, d.body.quaternion.y, d.body.quaternion.z, d.body.quaternion.w);
+    let best = -2, idx = 0;
+    FACE_NORMALS.forEach((n, i) => {
+      const y = n.clone().applyQuaternion(q).y;
+      if (y > best) { best = y; idx = i; }
+    });
+    return idx;
   }
 
   topValue(d) {
@@ -287,29 +364,36 @@ export class DiceTable {
     return { val, flat: best > 0.96 };
   }
 
-  // mode : 'side' (lancé depuis le bord) ou 'cup' (renversé d'un gobelet)
-  roll(mode = 'side') {
+  // lancer : les dés sont renversés d'un gobelet au-dessus du centre
+  roll() {
     this.rolling = true;
+    this.fadeAt = null;
+    this.dice.forEach((d) => this.setFade(d, 0));
     this.shuffleMix();
     const n = this.dice.length;
+    const s = this.size;
+    // les dés partent en couronne au-dessus du centre, assez espacés pour ne jamais se toucher
+    const R = n > 1 ? (0.9 * s) / Math.sin(Math.PI / n) : 0;
+    const turn = rand(0, Math.PI * 2);
+    const start = this.dice.map((d, i) => {
+      const a = turn + (i / n) * Math.PI * 2;
+      let x = Math.cos(a) * R + rand(-0.15, 0.15), z = Math.sin(a) * R + rand(-0.15, 0.15);
+      let y = rand(4, 5.5) + i * 0.15;
+      // on rapproche du centre puis on descend jusqu'à être entièrement dans le champ de la caméra
+      for (let k = 0; k < 40 && this.insideMargin(x, y, z) < 0.05; k++) {
+        if (y > s) y -= 0.25; else { x *= 0.9; z *= 0.9; }
+      }
+      return [x, Math.max(y, s), z];
+    });
     this.dice.forEach((d, i) => {
       const b = d.body;
       b.wakeUp();
       const q = new CANNON.Quaternion();
       q.setFromEuler(rand(0, 6.28), rand(0, 6.28), rand(0, 6.28));
       b.quaternion.copy(q);
-      if (mode === 'side') {
-        const fromLeft = Math.random() < 0.5 ? -1 : 1;
-        b.position.set(fromLeft * (HALF_W - 1.4) - fromLeft * (i % 2) * 1.1, rand(2, 3.5) + i * 0.4,
-          (i - (n - 1) / 2) * 1.15 + rand(-0.2, 0.2));
-        b.velocity.set(-fromLeft * rand(13, 19), rand(2, 6), rand(-4, 4));
-        b.angularVelocity.set(rand(-22, 22), rand(-22, 22), rand(-22, 22));
-      } else {
-        const a = (i / n) * Math.PI * 2;
-        b.position.set(Math.cos(a) * 0.8 * (n > 1) + rand(-1.5, 1.5), rand(5, 7) + i * 0.6, Math.sin(a) * 0.8 * (n > 1));
-        b.velocity.set(rand(-5, 5), rand(-4, 0), rand(-3, 3));
-        b.angularVelocity.set(rand(-15, 15), rand(-15, 15), rand(-15, 15));
-      }
+      b.position.set(...start[i]);
+      b.velocity.set(rand(-4, 4), rand(-3, 0), rand(-3, 3));
+      b.angularVelocity.set(rand(-15, 15), rand(-15, 15), rand(-15, 15));
     });
     this.rollStart = performance.now();
     return (this.settled = new Promise((res) => (this.onSettle = res)));
@@ -333,7 +417,7 @@ export class DiceTable {
     if (this.sound) {
       // frottement : vitesse des dés posés sur le fond
       let level = 0;
-      for (const d of this.dice) if (d.body.position.y < 0.62) level += d.body.velocity.length() + d.body.angularVelocity.length() * 0.3;
+      for (const d of this.dice) if (d.body.position.y < this.size / 2 + 0.12) level += d.body.velocity.length() + d.body.angularVelocity.length() * 0.3;
       this.audio.rolling(level);
     } else this.audio.rolling(0);
 
@@ -346,14 +430,23 @@ export class DiceTable {
         if (tilted.length && asleep && elapsed < 9000) {
           tilted.forEach((d) => {
             d.body.wakeUp();
-            d.body.velocity.set(rand(-1.5, 1.5), 4, rand(-1.5, 1.5));
+            const p = d.body.position, len = Math.hypot(p.x, p.z) || 1; // poussé vers le centre, loin des bords
+            d.body.velocity.set((-p.x / len) * rand(1.5, 3), 4, (-p.z / len) * rand(1.5, 3));
             d.body.angularVelocity.set(rand(-6, 6), rand(-6, 6), rand(-6, 6));
           });
         } else {
           this.rolling = false;
+          this.fadeAt = t + FADE_DELAY;
           this.onSettle?.(this.dice.map((d) => this.topValue(d).val));
         }
       }
+    }
+    // dès l'arrêt, les faces des côtés s'effacent progressivement en 2 s (seule la face du dessus reste)
+    if (this.fadeAt != null && !this.rolling && t > this.fadeAt) {
+      const p = Math.min(1, (t - this.fadeAt) / FADE_DURATION);
+      const eased = p * p * (3 - 2 * p);
+      this.dice.forEach((d) => this.setFade(d, eased, true));
+      if (p >= 1) this.fadeAt = null;
     }
     this.renderer.render(this.scene, this.camera);
   }

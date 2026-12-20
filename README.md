@@ -1,8 +1,10 @@
 # Dés
 
-Lancer de dés en 3D avec un vrai moteur physique (three.js + cannon-es). La somme reste cachée jusqu'à ce qu'on appuie sur **Résultat**, **Espace** ou **Entrée** ; elle est alors aussi dite à voix haute.
+Lancer de dés en 3D sur un tapis vert, avec un vrai moteur physique (three.js + cannon-es). Les dés sont renversés d'un gobelet et restent toujours entièrement à l'écran ; dans les 2 s qui suivent leur arrêt, les faces des côtés s'effacent et seules les faces du dessus restent visibles. La somme reste cachée jusqu'à ce qu'on appuie sur **Résultat**, **Espace** ou **Entrée** ; elle est alors aussi dite à voix haute.
 
-Réglages (icône en haut à droite) : nombre de dés (1 à 5), visuel (points, chiffres, mains ou mélange), type de lancer, vue, volume.
+Réglages (icône en haut à droite) : nombre de dés (1 à 5), visuel (points, chiffres, mains ou mélange), vue, taille des dés (×1 à ×2), volume.
+
+Le bouton **Aide** affiche une suite de dés numérotés de 1 à 18.
 
 ## Crédits
 

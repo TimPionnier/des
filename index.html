@@ -9,10 +9,12 @@
   :root { --bg:#151a24; --panel:#232a3a; --txt:#eef1f7; --mute:#9aa3b8; --accent:#ffcc4d; }
   * { box-sizing:border-box; }
   html, body { margin:0; height:100%; }
-  body { font-family:system-ui,-apple-system,"Segoe UI",sans-serif; background:var(--bg); color:var(--txt);
-         display:flex; flex-direction:column; overflow:hidden; }
-  #table { flex:1; min-height:0; position:relative; }
+  body { font-family:system-ui,-apple-system,"Segoe UI",sans-serif; background:#245f3d; color:var(--txt); overflow:hidden; }
+  /* le tapis occupe tout l'écran ; la barre du bas est posée dessus */
+  #table { position:fixed; inset:0; }
   #table canvas { display:block; }
+  .vignette { position:fixed; inset:0; pointer-events:none;
+              background:radial-gradient(ellipse at 50% 45%, transparent 55%, rgba(0,0,0,.35) 100%); }
 
   .gear { position:fixed; top:14px; right:14px; width:48px; height:48px; border-radius:50%; border:none;
           background:rgba(35,42,58,.85); color:var(--txt); cursor:pointer; display:grid; place-items:center;
@@ -20,10 +22,10 @@
   .gear:hover { transform:rotate(45deg); }
   .gear svg { width:26px; height:26px; }
 
-  .bar { display:flex; align-items:center; justify-content:space-between; gap:16px;
+  .bar { position:fixed; left:0; right:0; bottom:0; display:flex; align-items:center; justify-content:space-between; gap:16px;
          padding:14px 24px calc(18px + env(safe-area-inset-bottom)); }
   .sum { display:flex; align-items:center; gap:16px; }
-  .sum .label { font-size:22px; color:var(--mute); font-weight:600; }
+  .sum .label { font-size:22px; color:#e6efe9; font-weight:700; text-shadow:0 1px 3px rgba(0,0,0,.5); }
   .sum .value { font-size:clamp(56px, 11vh, 96px); font-weight:900; line-height:1; min-width:1.6em; text-align:center;
                 background:var(--panel); border-radius:18px; padding:8px 20px; font-variant-numeric:tabular-nums; }
   .sum .value.shown { color:var(--accent); animation:pop .35s cubic-bezier(.3,1.6,.5,1); }
@@ -72,6 +74,7 @@
 </head>
 <body>
 <div id="table"></div>
+<div class="vignette"></div>
 
 <button class="gear" id="openSettings" aria-label="Réglages" title="Réglages">
   <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
@@ -80,7 +83,7 @@
   </svg>
 </button>
 
-<div class="bar">
+<div class="bar" id="bar">
   <div class="sum"><span class="label">Somme</span><span class="value" id="sum">?</span></div>
   <div class="actions">
     <button class="btn ghost" id="help-btn">Aide</button>
@@ -94,8 +97,14 @@
     <header><h2>Réglages</h2><button class="close" id="closeSettings" aria-label="Fermer">×</button></header>
     <div class="field"><span>Nombre de dés</span><div class="seg" data-key="count"></div></div>
     <div class="field"><span>Visuel</span><div class="seg" data-key="style"></div></div>
-    <div class="field"><span>Lancer</span><div class="seg" data-key="mode"></div></div>
     <div class="field"><span>Vue</span><div class="seg" data-key="view"></div></div>
+    <div class="field"><span>Taille des dés</span>
+      <label class="volume">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"><rect x="4" y="4" width="16" height="16" rx="3"/><circle cx="9" cy="9" r="1.2" fill="currentColor"/><circle cx="15" cy="15" r="1.2" fill="currentColor"/></svg>
+        <input type="range" id="size" min="100" max="200" step="5" aria-label="Taille des dés">
+        <output id="sizeValue" style="min-width:4ch"></output>
+      </label>
+    </div>
     <div class="field"><span>Volume</span>
       <label class="volume">
         <svg id="volIcon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"></svg>
@@ -115,21 +124,22 @@
 </dialog>
 
 <script type="module">
-import { DiceTable } from './dice3d.js?v=6';
+import { DiceTable } from './dice3d.js?v=11';
 
 const OPTIONS = {
   count: [['1', '1'], ['2', '2'], ['3', '3'], ['4', '4'], ['5', '5']],
   style: [['P1', 'Points'], ['N1', 'Chiffres'], ['M', 'Mains'], ['mix', 'Mélange']],
-  mode:  [['side', 'Depuis le bord'], ['cup', 'Gobelet']],
   view:  [['tilt', 'Inclinée'], ['top', 'De dessus']],
 };
-const DEFAULTS = { count: '2', style: 'P1', mode: 'side', view: 'tilt', volume: 80 };
+const DEFAULTS = { count: '2', style: 'P1', view: 'tilt', volume: 80, size: 100 };
 let settings = { ...DEFAULTS };
 try { settings = { ...DEFAULTS, ...JSON.parse(localStorage.getItem('des-reglages') || '{}') }; } catch {}
 for (const k in OPTIONS) if (!OPTIONS[k].some(([v]) => v === settings[k])) settings[k] = DEFAULTS[k];
 if (settings.sound === 'off' && !('volume' in JSON.parse(localStorage.getItem('des-reglages') || '{}'))) settings.volume = 0; // ancien réglage
 delete settings.sound;
+delete settings.mode; // tous les lancers se font au gobelet
 settings.volume = Math.max(0, Math.min(100, Math.round(+settings.volume))) || 0;
+settings.size = Math.max(100, Math.min(200, Math.round(+settings.size))) || 100;
 
 const $ = (id) => document.getElementById(id);
 const table = new DiceTable($('table'));
@@ -146,6 +156,19 @@ function applyVolume() {
     : (v > 0 ? '<path d="M15.5 8.5a5 5 0 0 1 0 7"/>' : '') + (v > 50 ? '<path d="M19 5a10 10 0 0 1 0 14"/>' : ''));
 }
 applyVolume();
+function applySize() {
+  const v = settings.size;
+  const el = $('size');
+  el.value = v;
+  el.style.setProperty('--p', v - 100 + '%');
+  $('sizeValue').textContent = '×' + (v / 100).toLocaleString('fr-FR', { minimumFractionDigits: 1, maximumFractionDigits: 2 });
+  table.setSize(v / 100);
+}
+applySize();
+// les dés ne doivent pas rouler sous la barre du bas
+const fitToBar = () => table.setInsetBottom($('bar').offsetHeight);
+new ResizeObserver(fitToBar).observe($('bar'));
+fitToBar();
 table.setView(settings.view);
 await table.setStyle(settings.style);
 await table.setCount(+settings.count);
@@ -184,7 +207,7 @@ async function roll() {
   sumEl.textContent = '?';
   sumEl.classList.remove('shown');
   $('roll').disabled = true;
-  values = await table.roll(settings.mode);
+  values = await table.roll();
   $('roll').disabled = false;
   if (pendingReveal) showSum();
 }
@@ -228,6 +251,11 @@ document.querySelectorAll('.seg').forEach((seg) => seg.addEventListener('click',
   if (key === 'count') needsRoll = true; // appliqué à la fermeture des réglages
 }));
 let needsRoll = false;
+$('size').addEventListener('input', (e) => {
+  settings.size = +e.target.value;
+  applySize();
+  localStorage.setItem('des-reglages', JSON.stringify(settings));
+});
 $('volume').addEventListener('input', (e) => {
   settings.volume = +e.target.value;
   applyVolume();
