@@ -115,11 +115,11 @@
 </dialog>
 
 <script type="module">
-import { DiceTable } from './dice3d.js';
+import { DiceTable } from './dice3d.js?v=6';
 
 const OPTIONS = {
   count: [['1', '1'], ['2', '2'], ['3', '3'], ['4', '4'], ['5', '5']],
-  style: [['P1', 'Points'], ['N1', 'Chiffres'], ['M', 'Mains']],
+  style: [['P1', 'Points'], ['N1', 'Chiffres'], ['M', 'Mains'], ['mix', 'Mélange']],
   mode:  [['side', 'Depuis le bord'], ['cup', 'Gobelet']],
   view:  [['tilt', 'Inclinée'], ['top', 'De dessus']],
 };
@@ -153,10 +153,30 @@ await table.setCount(+settings.count);
 let values = null, revealed = false, pendingReveal = false;
 const sumEl = $('sum');
 
+// --- somme dite à voix haute (synthèse vocale du navigateur, en français)
+function frenchVoice() {
+  const voices = speechSynthesis.getVoices().filter((v) => v.lang.toLowerCase().startsWith('fr'));
+  return voices.find((v) => v.lang === 'fr-FR' && v.localService) || voices.find((v) => v.lang === 'fr-FR') || voices[0];
+}
+function speak(text) {
+  if (!('speechSynthesis' in window) || settings.volume === 0) return;
+  speechSynthesis.cancel();
+  const u = new SpeechSynthesisUtterance(text);
+  u.lang = 'fr-FR';
+  const voice = frenchVoice();
+  if (voice) u.voice = voice;
+  u.volume = Math.min(1, settings.volume / 80);
+  u.rate = 0.95;
+  speechSynthesis.speak(u);
+}
+if ('speechSynthesis' in window) speechSynthesis.getVoices(); // charge la liste des voix
+
 function showSum() {
-  sumEl.textContent = values.reduce((a, b) => a + b, 0);
+  const total = values.reduce((a, b) => a + b, 0);
+  sumEl.textContent = total;
   sumEl.classList.remove('shown'); void sumEl.offsetWidth; sumEl.classList.add('shown');
   revealed = true;
+  speak(String(total));
 }
 async function roll() {
   if (table.rolling) return;
@@ -170,7 +190,12 @@ async function roll() {
 }
 function reveal() {
   if (values) showSum();
-  else { pendingReveal = true; sumEl.textContent = '…'; }
+  else {
+    pendingReveal = true;
+    sumEl.textContent = '…';
+    // sur iPhone, la voix doit être « déverrouillée » pendant le clic, même si la somme arrive plus tard
+    if ('speechSynthesis' in window && settings.volume > 0) speechSynthesis.speak(new SpeechSynthesisUtterance(''));
+  }
 }
 
 $('roll').onclick = (e) => { e.currentTarget.blur(); roll(); };
@@ -200,7 +225,7 @@ document.querySelectorAll('.seg').forEach((seg) => seg.addEventListener('click',
   renderSettings();
   if (key === 'style') await table.setStyle(v);
   if (key === 'view') table.setView(v);
-  if (key === 'count' && !table.rolling) { await table.setCount(+v); needsRoll = true; }
+  if (key === 'count') needsRoll = true; // appliqué à la fermeture des réglages
 }));
 let needsRoll = false;
 $('volume').addEventListener('input', (e) => {
@@ -219,7 +244,13 @@ $('help-btn').onclick = (e) => { e.currentTarget.blur(); $('help').showModal(); 
 $('closeHelp').onclick = () => $('help').close();
 $('help').addEventListener('click', (e) => { if (e.target === $('help')) $('help').close(); });
 $('settings').addEventListener('click', (e) => { if (e.target === $('settings')) $('settings').close(); });
-$('settings').addEventListener('close', () => { if (needsRoll) { needsRoll = false; roll(); } });
+$('settings').addEventListener('close', async () => {
+  if (!needsRoll) return;
+  needsRoll = false;
+  await table.idle();                 // attend la fin d'un lancer en cours
+  await table.setCount(+settings.count);
+  roll();
+});
 
 setTimeout(roll, 300);
 </script>

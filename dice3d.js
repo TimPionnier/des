@@ -2,8 +2,8 @@
 import * as THREE from 'three';
 import { RoundedBoxGeometry } from './vendor/RoundedBoxGeometry.js';
 import * as CANNON from './vendor/cannon-es.js';
-import { drawFace } from './faces.js';
-import { DiceSound } from './sounds.js';
+import { drawFace } from './faces.js?v=6';
+import { DiceSound } from './sounds.js?v=6';
 
 // Plateau octogonal, mesuré sur l'image img/plateau-dessus.jpg (coordonnées en pixels)
 const TRAY = {
@@ -35,6 +35,7 @@ const REST = {
 };
 
 const rand = (a, b) => a + Math.random() * (b - a);
+const MIX_STYLES = ['P1', 'N1', 'M'];
 
 const loadTex = (name) => {
   const t = new THREE.TextureLoader().load(new URL(`./img/${name}`, import.meta.url).href);
@@ -218,12 +219,27 @@ export class DiceTable {
 
   async setStyle(style) {
     this.style = style;
-    const mats = await this.materials(style);
-    this.dice.forEach((d) => (d.mesh.material = mats));
+    if (style === 'mix') {
+      this.mixSets = await Promise.all(MIX_STYLES.map((s) => this.materials(s)));
+      this.shuffleMix();
+    } else {
+      const mats = await this.materials(style);
+      this.dice.forEach((d) => (d.mesh.material = mats));
+    }
+  }
+
+  // visuel « Mélange » : chaque dé reçoit un type de face au hasard, en variant le plus possible
+  shuffleMix() {
+    if (this.style !== 'mix' || !this.mixSets) return;
+    let bag = [];
+    this.dice.forEach((d) => {
+      if (!bag.length) bag = [...this.mixSets].sort(() => Math.random() - 0.5);
+      d.mesh.material = bag.pop();
+    });
   }
 
   async setCount(n) {
-    const mats = await this.materials(this.style);
+    const mats = await this.materials(this.style === 'mix' ? 'P1' : this.style);
     while (this.dice.length > n) {
       const d = this.dice.pop();
       this.scene.remove(d.mesh);
@@ -258,6 +274,7 @@ export class DiceTable {
       d.body.sleep();
       this.sync(d, true);
     });
+    this.shuffleMix();
   }
 
   topValue(d) {
@@ -273,6 +290,7 @@ export class DiceTable {
   // mode : 'side' (lancé depuis le bord) ou 'cup' (renversé d'un gobelet)
   roll(mode = 'side') {
     this.rolling = true;
+    this.shuffleMix();
     const n = this.dice.length;
     this.dice.forEach((d, i) => {
       const b = d.body;
@@ -294,8 +312,11 @@ export class DiceTable {
       }
     });
     this.rollStart = performance.now();
-    return new Promise((res) => (this.onSettle = res));
+    return (this.settled = new Promise((res) => (this.onSettle = res)));
   }
+
+  // promesse résolue quand plus aucun lancer n'est en cours
+  idle() { return this.rolling && this.settled ? this.settled : Promise.resolve(); }
 
   sync(d, snap) {
     const p = snap ? d.body.position : d.body.interpolatedPosition;
