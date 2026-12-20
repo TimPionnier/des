@@ -47,6 +47,13 @@
   .seg button { flex:1; font:inherit; font-size:15px; font-weight:600; border:none; border-radius:9px; padding:10px 6px;
                 background:none; color:var(--txt); cursor:pointer; }
   .seg button.on { background:var(--accent); color:#1d2230; }
+  .volume { display:flex; align-items:center; gap:12px; background:#1a2030; border-radius:12px; padding:10px 14px; }
+  .volume svg { width:22px; height:22px; flex:none; color:var(--mute); }
+  .volume output { min-width:3ch; text-align:right; font-weight:700; font-variant-numeric:tabular-nums; }
+  input[type=range] { flex:1; -webkit-appearance:none; appearance:none; height:6px; border-radius:3px; cursor:pointer;
+    background:linear-gradient(to right, var(--accent) var(--p, 80%), #3a4258 var(--p, 80%)); }
+  input[type=range]::-webkit-slider-thumb { -webkit-appearance:none; width:22px; height:22px; border-radius:50%; background:#fff; border:3px solid var(--accent); }
+  input[type=range]::-moz-range-thumb { width:16px; height:16px; border-radius:50%; background:#fff; border:3px solid var(--accent); }
   .hint { color:var(--mute); font-size:13px; margin:18px 0 0; text-align:center; }
 
   @media (max-width:560px) {
@@ -82,7 +89,13 @@
     <div class="field"><span>Visuel</span><div class="seg" data-key="style"></div></div>
     <div class="field"><span>Lancer</span><div class="seg" data-key="mode"></div></div>
     <div class="field"><span>Vue</span><div class="seg" data-key="view"></div></div>
-    <div class="field"><span>Son</span><div class="seg" data-key="sound"></div></div>
+    <div class="field"><span>Volume</span>
+      <label class="volume">
+        <svg id="volIcon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"></svg>
+        <input type="range" id="volume" min="0" max="100" step="1" aria-label="Volume">
+        <output id="volValue"></output>
+      </label>
+    </div>
     <p class="hint">Espace ou Entrée : afficher le résultat, puis relancer.</p>
   </div>
 </dialog>
@@ -95,16 +108,30 @@ const OPTIONS = {
   style: [['P1', 'Points'], ['N1', 'Chiffres'], ['M', 'Mains']],
   mode:  [['side', 'Depuis le bord'], ['cup', 'Gobelet']],
   view:  [['tilt', 'Inclinée'], ['top', 'De dessus']],
-  sound: [['on', 'Activé'], ['off', 'Coupé']],
 };
-const DEFAULTS = { count: '2', style: 'P1', mode: 'side', view: 'tilt', sound: 'on' };
+const DEFAULTS = { count: '2', style: 'P1', mode: 'side', view: 'tilt', volume: 80 };
 let settings = { ...DEFAULTS };
 try { settings = { ...DEFAULTS, ...JSON.parse(localStorage.getItem('des-reglages') || '{}') }; } catch {}
 for (const k in OPTIONS) if (!OPTIONS[k].some(([v]) => v === settings[k])) settings[k] = DEFAULTS[k];
+if (settings.sound === 'off' && !('volume' in JSON.parse(localStorage.getItem('des-reglages') || '{}'))) settings.volume = 0; // ancien réglage
+delete settings.sound;
+settings.volume = Math.max(0, Math.min(100, Math.round(+settings.volume))) || 0;
 
 const $ = (id) => document.getElementById(id);
 const table = new DiceTable($('table'));
-table.sound = settings.sound === 'on';
+function applyVolume() {
+  const v = settings.volume;
+  table.sound = v > 0;
+  table.audio.setVolume(v);
+  const vol = $('volume');
+  vol.value = v;
+  vol.style.setProperty('--p', v + '%');
+  $('volValue').textContent = v;
+  $('volIcon').innerHTML = '<path d="M11 5 6 9H2v6h4l5 4V5z"/>' + (v === 0
+    ? '<path d="m23 9-6 6M17 9l6 6"/>'
+    : (v > 0 ? '<path d="M15.5 8.5a5 5 0 0 1 0 7"/>' : '') + (v > 50 ? '<path d="M19 5a10 10 0 0 1 0 14"/>' : ''));
+}
+applyVolume();
 table.setView(settings.view);
 await table.setStyle(settings.style);
 await table.setCount(+settings.count);
@@ -159,10 +186,16 @@ document.querySelectorAll('.seg').forEach((seg) => seg.addEventListener('click',
   renderSettings();
   if (key === 'style') await table.setStyle(v);
   if (key === 'view') table.setView(v);
-  if (key === 'sound') table.sound = v === 'on';
   if (key === 'count' && !table.rolling) { await table.setCount(+v); needsRoll = true; }
 }));
 let needsRoll = false;
+$('volume').addEventListener('input', (e) => {
+  settings.volume = +e.target.value;
+  applyVolume();
+  localStorage.setItem('des-reglages', JSON.stringify(settings));
+});
+// petit choc d'essai quand on relâche le curseur
+$('volume').addEventListener('change', () => { if (settings.volume > 0) table.audio.impact('floor', 9); });
 $('openSettings').onclick = () => { renderSettings(); $('settings').showModal(); $('openSettings').blur(); };
 $('closeSettings').onclick = () => $('settings').close();
 $('settings').addEventListener('click', (e) => { if (e.target === $('settings')) $('settings').close(); });

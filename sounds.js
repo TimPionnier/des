@@ -43,10 +43,18 @@ export class DiceSound {
     this.preset = preset;
     this.last = {};
     this.lastGrain = -1;
+    this.vol = 80;
     this.sampleData = fetch(SAMPLE_URL).then((r) => r.arrayBuffer()).catch(() => null);
     // prépare l'audio dès le premier geste, pour que le premier lancer ait déjà du son
     const unlock = () => { const c = this.init(); if (c.state === 'suspended') c.resume(); };
     for (const ev of ['pointerdown', 'keydown']) window.addEventListener(ev, unlock, { once: true, capture: true });
+  }
+
+  // volume de 0 à 100 (80 = niveau d'origine), courbe quadratique pour suivre l'oreille
+  gainFor(v) { return Math.pow(v / 80, 2); }
+  setVolume(v) {
+    this.vol = v;
+    if (this.volumeNode) this.volumeNode.gain.setTargetAtTime(this.gainFor(v), this.ctx.currentTime, 0.03);
   }
 
   // joue un choc enregistré au hasard (pas deux fois le même d'affilée)
@@ -73,7 +81,9 @@ export class DiceSound {
     const ctx = (this.ctx = new AudioContext());
     this.master = ctx.createDynamicsCompressor();
     this.master.threshold.value = -12;
-    this.master.connect(ctx.destination);
+    this.volumeNode = ctx.createGain();
+    this.volumeNode.gain.value = this.gainFor(this.vol);
+    this.master.connect(this.volumeNode).connect(ctx.destination);
     const len = ctx.sampleRate * 2;
     this.noise = ctx.createBuffer(1, len, ctx.sampleRate);
     const ch = this.noise.getChannelData(0);
