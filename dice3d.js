@@ -2,8 +2,8 @@
 import * as THREE from 'three';
 import { RoundedBoxGeometry } from './vendor/RoundedBoxGeometry.js';
 import * as CANNON from './vendor/cannon-es.js';
-import { drawFace } from './faces.js?v=11';
-import { DiceSound } from './sounds.js?v=11';
+import { drawFace } from './faces.js?v=13';
+import { DiceSound } from './sounds.js?v=13';
 
 // Zone de jeu nominale (unités 3D, un dé = 1) : la caméra la cadre entièrement, l'écran peut en montrer plus
 const VIEW_W = 10.7, VIEW_H = 10.2;
@@ -212,7 +212,7 @@ export class DiceTable {
         tex.colorSpace = THREE.SRGBColorSpace;
         tex.anisotropy = this.renderer.capabilities.getMaxAnisotropy();
         return tex;
-      })).then((tex) => ({ tex, bg: new THREE.Color(FACE_BG[style]) }));
+      })).then((tex) => ({ style, tex, bg: new THREE.Color(FACE_BG[style]) }));
     }
     return this.textures[style];
   }
@@ -235,6 +235,7 @@ export class DiceTable {
   }
 
   applySet(d, set) {
+    d.style = set.style;
     d.mats.forEach((m, i) => {
       m.map = set.tex[i];
       m.userData.bg.value.copy(set.bg);
@@ -342,6 +343,14 @@ export class DiceTable {
     }
     this.updateBounds();
     if (!this.rolling) this.layoutRest();
+  }
+
+  // faces du dessus une fois les dés arrêtés, de gauche à droite à l'écran : [{ value, style }], ou null pendant un lancer
+  currentFaces() {
+    if (this.rolling) return null;
+    return this.dice
+      .map((d) => ({ value: this.topValue(d).val, style: d.style, x: d.body.position.x }))
+      .sort((a, b) => a.x - b.x);
   }
 
   topIndex(d) {
