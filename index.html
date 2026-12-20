@@ -1,0 +1,174 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Dés</title>
+<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>🎲</text></svg>">
+<style>
+  :root { --bg:#151a24; --panel:#232a3a; --txt:#eef1f7; --mute:#9aa3b8; --accent:#ffcc4d; }
+  * { box-sizing:border-box; }
+  html, body { margin:0; height:100%; }
+  body { font-family:system-ui,-apple-system,"Segoe UI",sans-serif; background:var(--bg); color:var(--txt);
+         display:flex; flex-direction:column; overflow:hidden; }
+  #table { flex:1; min-height:0; position:relative; }
+  #table canvas { display:block; }
+
+  .gear { position:fixed; top:14px; right:14px; width:48px; height:48px; border-radius:50%; border:none;
+          background:rgba(35,42,58,.85); color:var(--txt); cursor:pointer; display:grid; place-items:center;
+          backdrop-filter:blur(6px); transition:transform .3s; }
+  .gear:hover { transform:rotate(45deg); }
+  .gear svg { width:26px; height:26px; }
+
+  .bar { display:flex; align-items:center; justify-content:space-between; gap:16px;
+         padding:14px 24px calc(18px + env(safe-area-inset-bottom)); }
+  .sum { display:flex; align-items:center; gap:16px; }
+  .sum .label { font-size:22px; color:var(--mute); font-weight:600; }
+  .sum .value { font-size:clamp(56px, 11vh, 96px); font-weight:900; line-height:1; min-width:1.6em; text-align:center;
+                background:var(--panel); border-radius:18px; padding:8px 20px; font-variant-numeric:tabular-nums; }
+  .sum .value.shown { color:var(--accent); animation:pop .35s cubic-bezier(.3,1.6,.5,1); }
+  @keyframes pop { from { transform:scale(.6); } to { transform:scale(1); } }
+  .actions { display:flex; gap:12px; }
+  button.btn { font:inherit; font-size:20px; font-weight:800; border:none; border-radius:14px; padding:16px 26px; cursor:pointer; }
+  .btn.primary { background:var(--accent); color:#1d2230; }
+  .btn.ghost { background:var(--panel); color:var(--txt); }
+  .btn:disabled { opacity:.5; cursor:default; }
+
+  dialog { border:none; border-radius:20px; padding:0; background:var(--panel); color:var(--txt); width:min(440px, 92vw);
+           box-shadow:0 20px 60px rgba(0,0,0,.5); }
+  dialog::backdrop { background:rgba(5,8,14,.6); backdrop-filter:blur(3px); }
+  .modal { padding:22px 22px 18px; }
+  .modal header { display:flex; justify-content:space-between; align-items:center; margin-bottom:12px; }
+  .modal h2 { margin:0; font-size:22px; }
+  .close { background:none; border:none; color:var(--mute); font-size:28px; cursor:pointer; line-height:1; }
+  .field { margin:16px 0; }
+  .field > span { display:block; color:var(--mute); font-size:14px; margin-bottom:8px; }
+  .seg { display:flex; gap:6px; background:#1a2030; border-radius:12px; padding:4px; }
+  .seg button { flex:1; font:inherit; font-size:15px; font-weight:600; border:none; border-radius:9px; padding:10px 6px;
+                background:none; color:var(--txt); cursor:pointer; }
+  .seg button.on { background:var(--accent); color:#1d2230; }
+  .hint { color:var(--mute); font-size:13px; margin:18px 0 0; text-align:center; }
+
+  @media (max-width:560px) {
+    .bar { flex-direction:column; align-items:stretch; padding:10px 14px calc(14px + env(safe-area-inset-bottom)); }
+    .sum { justify-content:center; }
+    .actions .btn { flex:1; }
+  }
+</style>
+<script type="importmap">{ "imports": { "three": "./vendor/three.module.js" } }</script>
+</head>
+<body>
+<div id="table"></div>
+
+<button class="gear" id="openSettings" aria-label="Réglages" title="Réglages">
+  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+    <circle cx="12" cy="12" r="3"/>
+    <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06A1.65 1.65 0 0 0 4.6 15a1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06A1.65 1.65 0 0 0 9 4.6a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06A1.65 1.65 0 0 0 19.4 9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/>
+  </svg>
+</button>
+
+<div class="bar">
+  <div class="sum"><span class="label">Somme</span><span class="value" id="sum">?</span></div>
+  <div class="actions">
+    <button class="btn ghost" id="reveal">Résultat</button>
+    <button class="btn primary" id="roll">🎲 Lancer</button>
+  </div>
+</div>
+
+<dialog id="settings">
+  <div class="modal">
+    <header><h2>Réglages</h2><button class="close" id="closeSettings" aria-label="Fermer">×</button></header>
+    <div class="field"><span>Nombre de dés</span><div class="seg" data-key="count"></div></div>
+    <div class="field"><span>Visuel</span><div class="seg" data-key="style"></div></div>
+    <div class="field"><span>Lancer</span><div class="seg" data-key="mode"></div></div>
+    <div class="field"><span>Vue</span><div class="seg" data-key="view"></div></div>
+    <div class="field"><span>Son</span><div class="seg" data-key="sound"></div></div>
+    <p class="hint">Espace ou Entrée : afficher le résultat, puis relancer.</p>
+  </div>
+</dialog>
+
+<script type="module">
+import { DiceTable } from './dice3d.js';
+
+const OPTIONS = {
+  count: [['1', '1'], ['2', '2'], ['3', '3'], ['4', '4'], ['5', '5']],
+  style: [['P1', 'Points'], ['N1', 'Chiffres'], ['M', 'Mains']],
+  mode:  [['side', 'Depuis le bord'], ['cup', 'Gobelet']],
+  view:  [['tilt', 'Inclinée'], ['top', 'De dessus']],
+  sound: [['on', 'Activé'], ['off', 'Coupé']],
+};
+const DEFAULTS = { count: '2', style: 'P1', mode: 'side', view: 'tilt', sound: 'on' };
+let settings = { ...DEFAULTS };
+try { settings = { ...DEFAULTS, ...JSON.parse(localStorage.getItem('des-reglages') || '{}') }; } catch {}
+for (const k in OPTIONS) if (!OPTIONS[k].some(([v]) => v === settings[k])) settings[k] = DEFAULTS[k];
+
+const $ = (id) => document.getElementById(id);
+const table = new DiceTable($('table'));
+table.sound = settings.sound === 'on';
+table.setView(settings.view);
+await table.setStyle(settings.style);
+await table.setCount(+settings.count);
+
+let values = null, revealed = false, pendingReveal = false;
+const sumEl = $('sum');
+
+function showSum() {
+  sumEl.textContent = values.reduce((a, b) => a + b, 0);
+  sumEl.classList.remove('shown'); void sumEl.offsetWidth; sumEl.classList.add('shown');
+  revealed = true;
+}
+async function roll() {
+  if (table.rolling) return;
+  values = null; revealed = false; pendingReveal = false;
+  sumEl.textContent = '?';
+  sumEl.classList.remove('shown');
+  $('roll').disabled = true;
+  values = await table.roll(settings.mode);
+  $('roll').disabled = false;
+  if (pendingReveal) showSum();
+}
+function reveal() {
+  if (values) showSum();
+  else { pendingReveal = true; sumEl.textContent = '…'; }
+}
+
+$('roll').onclick = (e) => { e.currentTarget.blur(); roll(); };
+$('reveal').onclick = (e) => { e.currentTarget.blur(); reveal(); };
+document.addEventListener('keydown', (e) => {
+  if ($('settings').open) return;
+  if (e.key === ' ' || e.key === 'Enter') {
+    e.preventDefault();
+    if (revealed) roll(); else reveal();
+  }
+});
+
+// --- réglages
+function renderSettings() {
+  document.querySelectorAll('.seg').forEach((seg) => {
+    const key = seg.dataset.key;
+    seg.innerHTML = OPTIONS[key].map(([v, label]) =>
+      `<button type="button" data-v="${v}" class="${settings[key] === v ? 'on' : ''}">${label}</button>`).join('');
+  });
+}
+document.querySelectorAll('.seg').forEach((seg) => seg.addEventListener('click', async (e) => {
+  const v = e.target.dataset?.v;
+  if (!v) return;
+  const key = seg.dataset.key;
+  settings[key] = v;
+  localStorage.setItem('des-reglages', JSON.stringify(settings));
+  renderSettings();
+  if (key === 'style') await table.setStyle(v);
+  if (key === 'view') table.setView(v);
+  if (key === 'sound') table.sound = v === 'on';
+  if (key === 'count' && !table.rolling) { await table.setCount(+v); needsRoll = true; }
+}));
+let needsRoll = false;
+$('openSettings').onclick = () => { renderSettings(); $('settings').showModal(); $('openSettings').blur(); };
+$('closeSettings').onclick = () => $('settings').close();
+$('settings').addEventListener('click', (e) => { if (e.target === $('settings')) $('settings').close(); });
+$('settings').addEventListener('close', () => { if (needsRoll) { needsRoll = false; roll(); } });
+
+setTimeout(roll, 300);
+</script>
+</body>
+</html>
