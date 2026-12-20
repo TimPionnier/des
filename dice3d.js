@@ -3,6 +3,7 @@ import * as THREE from 'three';
 import { RoundedBoxGeometry } from './vendor/RoundedBoxGeometry.js';
 import * as CANNON from './vendor/cannon-es.js';
 import { drawFace } from './faces.js';
+import { DiceSound } from './sounds.js';
 
 // Plateau octogonal, mesuré sur l'image img/plateau-dessus.jpg (coordonnées en pixels)
 const TRAY = {
@@ -51,6 +52,7 @@ export class DiceTable {
     this.textures = {};      // cache par style
     this.rolling = false;
     this.sound = true;
+    this.audio = new DiceSound('E');
 
     // --- rendu
     const r = (this.renderer = new THREE.WebGLRenderer({ antialias: true }));
@@ -144,7 +146,7 @@ export class DiceTable {
     world.allowSleep = true;
     world.solver.iterations = 20;
     this.matDie = new CANNON.Material('die');
-    const matFloor = new CANNON.Material('floor');
+    const matFloor = (this.matFloor = new CANNON.Material('floor'));
     const matWall = new CANNON.Material('wall');
     world.addContactMaterial(new CANNON.ContactMaterial(this.matDie, matFloor, { friction: 0.28, restitution: 0.32 }));
     world.addContactMaterial(new CANNON.ContactMaterial(this.matDie, matWall, { friction: 0.1, restitution: 0.55 }));
@@ -235,7 +237,13 @@ export class DiceTable {
         mass: 1, material: this.matDie, shape: new CANNON.Box(new CANNON.Vec3(0.5, 0.5, 0.5)),
         linearDamping: 0.1, angularDamping: 0.12, sleepSpeedLimit: 0.12, sleepTimeLimit: 0.35,
       });
-      body.addEventListener('collide', (e) => this.clack(Math.abs(e.contact.getImpactVelocityAlongNormal())));
+      body.addEventListener('collide', (e) => {
+        if (!this.sound) return;
+        const other = e.body;
+        if (other.material === this.matDie && other.id < body.id) return; // un seul son par choc dé-dé
+        const kind = other.material === this.matDie ? 'die' : other.material === this.matFloor ? 'floor' : 'wall';
+        this.audio.impact(kind, Math.abs(e.contact.getImpactVelocityAlongNormal()));
+      });
       this.world.addBody(body);
       this.dice.push({ mesh, body });
     }
@@ -250,29 +258,6 @@ export class DiceTable {
       d.body.sleep();
       this.sync(d, true);
     });
-  }
-
-  // petit bruit de choc synthétisé (pas de fichier audio)
-  clack(v) {
-    if (!this.sound || v < 1.2) return;
-    const now = performance.now();
-    if (now - (this.lastClack || 0) < 35) return;
-    this.lastClack = now;
-    const ac = (this.audio ||= new AudioContext());
-    const len = Math.floor(ac.sampleRate * 0.05);
-    const buf = ac.createBuffer(1, len, ac.sampleRate);
-    const ch = buf.getChannelData(0);
-    for (let i = 0; i < len; i++) ch[i] = (Math.random() * 2 - 1) * Math.pow(1 - i / len, 6);
-    const src = ac.createBufferSource();
-    src.buffer = buf;
-    const bp = ac.createBiquadFilter();
-    bp.type = 'bandpass';
-    bp.frequency.value = 1800 + Math.random() * 1500;
-    bp.Q.value = 3;
-    const g = ac.createGain();
-    g.gain.value = Math.min(1, v / 14) * 0.9;
-    src.connect(bp).connect(g).connect(ac.destination);
-    src.start();
   }
 
   topValue(d) {
@@ -324,6 +309,12 @@ export class DiceTable {
     this.last = t;
     this.world.step(1 / 120, dt, 12);
     this.dice.forEach((d) => this.sync(d));
+    if (this.sound) {
+      // frottement : vitesse des dés posés sur le fond
+      let level = 0;
+      for (const d of this.dice) if (d.body.position.y < 0.62) level += d.body.velocity.length() + d.body.angularVelocity.length() * 0.3;
+      this.audio.rolling(level);
+    } else this.audio.rolling(0);
 
     if (this.rolling) {
       const elapsed = t - this.rollStart;
