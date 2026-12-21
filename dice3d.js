@@ -2,8 +2,8 @@
 import * as THREE from 'three';
 import { RoundedBoxGeometry } from './vendor/RoundedBoxGeometry.js';
 import * as CANNON from './vendor/cannon-es.js';
-import { drawFace } from './faces.js?v=13';
-import { DiceSound } from './sounds.js?v=13';
+import { drawFace } from './faces.js?v=14';
+import { DiceSound } from './sounds.js?v=14';
 
 // Zone de jeu nominale (unités 3D, un dé = 1) : la caméra la cadre entièrement, l'écran peut en montrer plus
 const VIEW_W = 10.7, VIEW_H = 10.2;
@@ -68,6 +68,10 @@ export class DiceTable {
     this.sound = true;
     this.size = 1;           // taille des dés (1 = normale, 2 = double)
     this.insetBottom = 0;    // hauteur (px) cachée en bas de l'écran par la barre de boutons
+    // décalage de l'image (tiroir d'aide) : zoom k et décalage (x, y) en px, sans toucher à la physique
+    this.view2d = { k: 1, x: 0, y: 0 };
+    this.view2dAnim = null;
+    this.focusRect = null;
     this.audio = new DiceSound('E');
 
     // --- rendu
@@ -150,6 +154,45 @@ export class DiceTable {
     this.placeCamera();
   }
 
+  // --- tiroir d'aide : on « pousse » l'image pour que tous les dés tiennent dans la zone libre (en px),
+  // en décalant et, si besoin, en rétrécissant le rendu. La physique et les dés ne bougent pas.
+  focusOn(rect, duration = 500) {
+    this.focusRect = rect;
+    let target = { k: 1, x: 0, y: 0 };
+    if (rect && this.dice.length) {
+      const W = this.container.clientWidth, H = this.container.clientHeight;
+      this.camera.clearViewOffset();                       // projection « normale » pour mesurer les dés
+      this.camera.updateMatrixWorld();
+      let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
+      const v = new THREE.Vector3();
+      for (const dd of this.dice) {
+        dd.mesh.updateMatrixWorld();
+        const s = this.size * 0.5;
+        for (const sx of [-1, 1]) for (const sy of [-1, 1]) for (const sz of [-1, 1]) {
+          v.set(sx * s, sy * s, sz * s).applyMatrix4(dd.mesh.matrixWorld).project(this.camera);
+          const px = (v.x + 1) / 2 * W, py = (1 - v.y) / 2 * H;
+          x0 = Math.min(x0, px); x1 = Math.max(x1, px); y0 = Math.min(y0, py); y1 = Math.max(y1, py);
+        }
+      }
+      const pad = 24;
+      const bw = x1 - x0 + 2 * pad, bh = y1 - y0 + 2 * pad;
+      const k = Math.min(1, rect.w / bw, rect.h / bh);
+      const cx = (x0 + x1) / 2, cy = (y0 + y1) / 2;            // centre des dés à l'écran
+      const tx = rect.x + rect.w / 2, ty = rect.y + rect.h / 2; // centre de la zone libre
+      target = { k, x: k * cx - tx, y: k * cy - ty };
+      this.applyView2d();
+    }
+    if (!duration) { this.view2d = target; this.view2dAnim = null; this.applyView2d(); return; }
+    this.view2dAnim = { from: { ...this.view2d }, to: target, start: performance.now(), duration };
+  }
+
+  applyView2d() {
+    const { k, x, y } = this.view2d;
+    if (Math.abs(k - 1) < 1e-4 && Math.abs(x) < 0.05 && Math.abs(y) < 0.05) { this.camera.clearViewOffset(); return; }
+    const W = this.container.clientWidth, H = this.container.clientHeight;
+    this.camera.setViewOffset(W * k, H * k, x, y, W, H);
+  }
+
   placeCamera() {
     const top = this.view === 'top';
     this.camera.fov = top ? 26 : 38;
@@ -168,6 +211,7 @@ export class DiceTable {
   // Un dé ne peut pas traverser un bord : même en l'air ou de travers, il reste donc entièrement à l'écran, quelle que soit sa taille.
   updateBounds() {
     if (!this.walls) return;
+    this.camera.clearViewOffset();                        // bords calculés sur la vue normale (hors tiroir)
     this.camera.updateMatrixWorld();
     const ray = new THREE.Raycaster(), floor = new THREE.Plane(new THREE.Vector3(0, 1, 0), 0);
     const dirAt = (x, y) => { ray.setFromCamera(new THREE.Vector2(x, y), this.camera); return ray.ray.direction.clone(); };
@@ -188,6 +232,7 @@ export class DiceTable {
       wall.quaternion.setFromVectors(new CANNON.Vec3(0, 0, 1), new CANNON.Vec3(n.x, n.y, n.z));
       this.planes.push({ n, p });
     });
+    this.applyView2d();                                   // remet le décalage du tiroir s'il y en a un
   }
 
   // distance (positive = dedans) d'un point aux bords invisibles, moins le rayon d'un dé
@@ -456,6 +501,14 @@ export class DiceTable {
       const eased = p * p * (3 - 2 * p);
       this.dice.forEach((d) => this.setFade(d, eased, true));
       if (p >= 1) this.fadeAt = null;
+    }
+    if (this.view2dAnim) {
+      const a = this.view2dAnim;
+      const p = Math.min(1, (performance.now() - a.start) / a.duration);
+      const e = 1 - Math.pow(1 - p, 3);                   // même courbe que le tiroir (ease-out cubique)
+      for (const key of ['k', 'x', 'y']) this.view2d[key] = a.from[key] + (a.to[key] - a.from[key]) * e;
+      this.applyView2d();
+      if (p >= 1) this.view2dAnim = null;
     }
     this.renderer.render(this.scene, this.camera);
   }

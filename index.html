@@ -57,7 +57,29 @@
   input[type=range]::-webkit-slider-thumb { -webkit-appearance:none; width:22px; height:22px; border-radius:50%; background:#fff; border:3px solid var(--accent); }
   input[type=range]::-moz-range-thumb { width:16px; height:16px; border-radius:50%; background:#fff; border:3px solid var(--accent); }
   .hint { color:var(--mute); font-size:13px; margin:18px 0 0; text-align:center; }
-  dialog#help { width:min(640px, 94vw); }
+  /* aide : tiroir qui glisse depuis la droite (ordinateur) ou le bas (téléphone), les dés restent visibles */
+  dialog#help { position:fixed; margin:0; max-width:none; max-height:none; overflow-y:auto; overscroll-behavior:contain;
+                transition:transform .5s cubic-bezier(.33,1,.68,1); will-change:transform; }
+  dialog#help::backdrop { background:transparent; backdrop-filter:none; }
+  dialog#help.open { transform:none; }
+  /* tailles calculées sur la largeur du tiroir (cqw), pas sur celle de l'écran */
+  dialog#help .modal { container-type:inline-size; }
+  dialog#help .dice-row { grid-template-columns:repeat(6, minmax(0, 1fr)); gap:clamp(6px, 2.2cqw, 12px); }
+  dialog#help .dice-row .tile { font-size:clamp(16px, 7.6cqw, 38px); }
+  dialog#help .faces-row .sign { font-size:clamp(18px, 7cqw, 40px); }
+  dialog#help .faces-row .unknown { font-size:clamp(20px, 9.5cqw, 52px); }
+  @media (min-width:760px) {
+    dialog#help { inset:0 0 0 auto; width:clamp(360px, 46vw, 560px); height:100%; border-radius:22px 0 0 22px;
+                  transform:translateX(calc(100% + 40px)); box-shadow:-14px 0 40px rgba(0,0,0,.4); }
+    dialog#help .modal { min-height:100%; padding:26px 26px 22px; }
+  }
+  @media (max-width:759px) {
+    dialog#help { inset:auto 0 0 0; width:100%; height:auto; max-height:78vh; border-radius:22px 22px 0 0;
+                  transform:translateY(calc(100% + 40px)); box-shadow:0 -14px 40px rgba(0,0,0,.4);
+                  padding-bottom:env(safe-area-inset-bottom); }
+    dialog#help .modal::before { content:''; display:block; width:44px; height:5px; border-radius:3px; background:#4a5470; margin:-10px auto 12px; }
+  }
+  @media (prefers-reduced-motion:reduce) { dialog#help { transition-duration:.01s; } }
   .faces-row { display:flex; flex-wrap:nowrap; justify-content:center; gap:clamp(4px, 1.4vw, 12px); padding:4px 0 18px; margin-bottom:16px;
                border-bottom:1px solid #3a4258; min-height:40px; }
   .faces-row canvas { flex:0 1 84px; min-width:0; width:84px; height:auto; aspect-ratio:1; border-radius:16%;
@@ -153,8 +175,8 @@
 </dialog>
 
 <script type="module">
-import { DiceTable } from './dice3d.js?v=13';
-import { drawFace } from './faces.js?v=13';
+import { DiceTable } from './dice3d.js?v=14';
+import { drawFace } from './faces.js?v=14';
 
 const OPTIONS = {
   count: [['1', '1'], ['2', '2'], ['3', '3'], ['4', '4'], ['5', '5']],
@@ -239,7 +261,7 @@ async function roll() {
   $('roll').disabled = true;
   values = await table.roll();
   $('roll').disabled = false;
-  if ($('help').open) renderHelp(); // l'aide ouverte pendant le lancer se met à jour
+  if (helpDlg.classList.contains('open')) openHelp(); // l'aide ouverte pendant le lancer se met à jour et recadre
   if (pendingReveal) showSum();
 }
 function reveal() {
@@ -346,9 +368,35 @@ function showHelpSum() {
   document.querySelectorAll('#helpDice .tile.found').forEach((t) => t.classList.remove('found'));
   document.querySelector(`#helpDice .tile[data-n="${total}"]`)?.classList.add('found');
 }
-$('help-btn').onclick = async (e) => { e.currentTarget.blur(); await renderHelp(); $('help').showModal(); };
-$('closeHelp').onclick = () => $('help').close();
-$('help').addEventListener('click', (e) => { if (e.target === $('help')) $('help').close(); });
+// --- tiroir d'aide : il glisse et « pousse » l'image des dés (sans les faire rouler) pour qu'ils restent visibles
+const helpDlg = $('help');
+const DRAWER_MS = matchMedia('(prefers-reduced-motion: reduce)').matches ? 0 : 500;
+let helpClosing = null;
+function helpFreeRect() {                     // zone de l'écran que le tiroir laisse libre
+  const W = innerWidth, H = innerHeight;
+  if (W >= 760) return { x: 0, y: 0, w: W - helpDlg.offsetWidth, h: H - $('bar').offsetHeight };
+  return { x: 0, y: 0, w: W, h: H - helpDlg.offsetHeight };
+}
+async function openHelp() {
+  if (helpClosing) { clearTimeout(helpClosing); helpClosing = null; }
+  await renderHelp();
+  if (!helpDlg.open) { helpDlg.showModal(); void helpDlg.offsetWidth; } // part de sa position cachée
+  helpDlg.classList.add('open');
+  table.focusOn(helpFreeRect(), DRAWER_MS);
+}
+function closeHelp() {
+  if (!helpDlg.open || helpClosing) return;
+  helpDlg.classList.remove('open');
+  table.focusOn(null, DRAWER_MS);
+  helpClosing = setTimeout(() => { helpClosing = null; helpDlg.close(); }, DRAWER_MS);
+}
+$('help-btn').onclick = (e) => { e.currentTarget.blur(); openHelp(); };
+$('closeHelp').onclick = closeHelp;
+helpDlg.addEventListener('cancel', (e) => { e.preventDefault(); closeHelp(); });   // touche Échap
+helpDlg.addEventListener('click', (e) => { if (e.target === helpDlg) closeHelp(); }); // clic sur les dés
+addEventListener('resize', () => requestAnimationFrame(() => {
+  if (helpDlg.classList.contains('open')) table.focusOn(helpFreeRect(), 0);
+}));
 $('settings').addEventListener('click', (e) => { if (e.target === $('settings')) $('settings').close(); });
 $('settings').addEventListener('close', async () => {
   if (!needsRoll) return;
