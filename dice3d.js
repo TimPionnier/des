@@ -2,14 +2,27 @@
 import * as THREE from 'three';
 import { RoundedBoxGeometry } from './vendor/RoundedBoxGeometry.js';
 import * as CANNON from './vendor/cannon-es.js';
-import { drawFace } from './faces.js?v=14';
-import { DiceSound } from './sounds.js?v=14';
+import { drawFace } from './faces.js?v=15';
+import { DiceSound } from './sounds.js?v=15';
 
 // Zone de jeu nominale (unités 3D, un dé = 1) : la caméra la cadre entièrement, l'écran peut en montrer plus
 const VIEW_W = 10.7, VIEW_H = 10.2;
 const FELT_COLOR = '#245f3d';    // vert du tapis (repris du feutre du plateau d'origine)
 // ordre des faces d'une BoxGeometry : +x, -x, +y, -y, +z, -z
 const FACE_VALUES = [1, 6, 2, 5, 3, 4];
+
+// les 24 façons de tourner un vrai dé (faces opposées = 7), sous forme de valeur par face (+x, -x, +y, -y, +z, -z)
+const LABELINGS = (() => {
+  const rotX = (L) => [L[0], L[1], L[5], L[4], L[2], L[3]];   // quart de tour autour de x
+  const rotY = (L) => [L[4], L[5], L[2], L[3], L[1], L[0]];   // quart de tour autour de y
+  const seen = new Map([[FACE_VALUES.join(), FACE_VALUES]]), todo = [FACE_VALUES];
+  while (todo.length) {
+    const L = todo.pop();
+    for (const M of [rotX(L), rotY(L)]) if (!seen.has(M.join())) { seen.set(M.join(), M); todo.push(M); }
+  }
+  return [...seen.values()];
+})();
+const STEP = 1 / 120;                 // pas fixe de la physique
 const FACE_NORMALS = [
   new THREE.Vector3(1, 0, 0), new THREE.Vector3(-1, 0, 0),
   new THREE.Vector3(0, 1, 0), new THREE.Vector3(0, -1, 0),
@@ -281,8 +294,10 @@ export class DiceTable {
 
   applySet(d, set) {
     d.style = set.style;
+    d.set = set;
+    d.labels ||= FACE_VALUES;
     d.mats.forEach((m, i) => {
-      m.map = set.tex[i];
+      m.map = set.tex[FACE_VALUES.indexOf(d.labels[i])];
       m.userData.bg.value.copy(set.bg);
     });
   }
@@ -331,11 +346,12 @@ export class DiceTable {
         linearDamping: 0.1, angularDamping: 0.12 + 0.08 * (this.size - 1), sleepSpeedLimit: 0.12 * this.size, sleepTimeLimit: 0.35,
       });
       body.addEventListener('collide', (e) => {
-        if (!this.sound) return;
         const other = e.body;
         if (other.material === this.matDie && other.id < body.id) return; // un seul son par choc dé-dé
         const kind = other.material === this.matDie ? 'die' : other.material === this.matFloor ? 'floor' : 'wall';
-        this.audio.impact(kind, Math.abs(e.contact.getImpactVelocityAlongNormal()));
+        const v = Math.abs(e.contact.getImpactVelocityAlongNormal());
+        if (this.recording) this.recording.push({ f: this.recFrame, kind, v }); // lancer pré-calculé : son rejoué plus tard
+        else if (this.sound) this.audio.impact(kind, v);
       });
       this.world.addBody(body);
       const die = { mesh, body, mats };
@@ -413,7 +429,7 @@ export class DiceTable {
     let best = -2, val = 1;
     FACE_NORMALS.forEach((n, i) => {
       const y = n.clone().applyQuaternion(q).y;
-      if (y > best) { best = y; val = FACE_VALUES[i]; }
+      if (y > best) { best = y; val = (d.labels || FACE_VALUES)[i]; }
     });
     return { val, flat: best > 0.96 };
   }
@@ -449,8 +465,60 @@ export class DiceTable {
       b.velocity.set(rand(-4, 4), rand(-3, 0), rand(-3, 3));
       b.angularVelocity.set(rand(-15, 15), rand(-15, 15), rand(-15, 15));
     });
+    this.simulate();
+    this.applyMaxSum();
     this.rollStart = performance.now();
     return (this.settled = new Promise((res) => (this.onSettle = res)));
+  }
+
+  // tout le lancer est calculé d'avance (en quelques ms), puis rejoué image par image :
+  // on connaît ainsi le résultat avant que les dés ne bougent à l'écran
+  simulate() {
+    const frames = [], events = [], levels = [];
+    this.recording = events;
+    const MAX = 12 * 120;
+    for (let f = 0; f < MAX; f++) {
+      this.recFrame = f;
+      this.world.step(STEP);
+      frames.push(this.dice.map((d) => [d.body.position.x, d.body.position.y, d.body.position.z,
+        d.body.quaternion.x, d.body.quaternion.y, d.body.quaternion.z, d.body.quaternion.w]));
+      let level = 0;
+      for (const d of this.dice) if (d.body.position.y < this.size / 2 + 0.12) level += d.body.velocity.length() + d.body.angularVelocity.length() * 0.3;
+      levels.push(level);
+      if (this.dice.every((d) => d.body.sleepState === CANNON.Body.SLEEPING)) {
+        // dé « cassé » (penché contre le bord) : petite pichenette, vers le centre
+        const tilted = this.dice.filter((d) => !this.topValue(d).flat);
+        if (!tilted.length || f > 9 * 120) break;
+        tilted.forEach((d) => {
+          d.body.wakeUp();
+          const p = d.body.position, len = Math.hypot(p.x, p.z) || 1;
+          d.body.velocity.set((-p.x / len) * rand(1.5, 3), 4, (-p.z / len) * rand(1.5, 3));
+          d.body.angularVelocity.set(rand(-6, 6), rand(-6, 6), rand(-6, 6));
+        });
+      }
+    }
+    this.recording = null;
+    this.dice.forEach((d) => { d.body.velocity.setZero(); d.body.angularVelocity.setZero(); d.body.sleep(); });
+    this.replay = { frames, events, levels, next: 0 };
+  }
+
+  // somme maximale : si le tirage la dépasse, on tire une autre combinaison (uniforme parmi celles qui conviennent)
+  // et on « tourne » les étiquettes des dés concernés pour que la face qui finit en haut porte la bonne valeur
+  applyMaxSum() {
+    const n = this.dice.length;
+    const cap = this.maxSum ?? 6 * n;
+    const natural = this.dice.map((d) => this.topValue(d).val);
+    if (natural.reduce((a, b) => a + b, 0) <= cap) return;
+    let want;
+    do want = this.dice.map(() => 1 + Math.floor(Math.random() * 6));
+    while (want.reduce((a, b) => a + b, 0) > cap);
+    this.dice.forEach((d, i) => {
+      if (want[i] === natural[i]) return;
+      const top = this.topIndex(d);
+      const choices = LABELINGS.filter((L) => L[top] === want[i]);
+      d.labels = choices[Math.floor(Math.random() * choices.length)];
+      this.applySet(d, d.set);
+    });
   }
 
   // promesse résolue quand plus aucun lancer n'est en cours
@@ -466,34 +534,36 @@ export class DiceTable {
   tick(t) {
     const dt = Math.min((t - this.last) / 1000, 0.1);
     this.last = t;
-    this.world.step(1 / 120, dt, 12);
-    this.dice.forEach((d) => this.sync(d));
-    if (this.sound) {
-      // frottement : vitesse des dés posés sur le fond
-      let level = 0;
-      for (const d of this.dice) if (d.body.position.y < this.size / 2 + 0.12) level += d.body.velocity.length() + d.body.angularVelocity.length() * 0.3;
-      this.audio.rolling(level);
-    } else this.audio.rolling(0);
-
-    if (this.rolling) {
-      const elapsed = t - this.rollStart;
-      const asleep = this.dice.every((d) => d.body.sleepState === CANNON.Body.SLEEPING);
-      if (asleep || elapsed > 9000) {
-        // dé « cassé » (penché contre le bord) : petite pichenette
-        const tilted = this.dice.filter((d) => !this.topValue(d).flat);
-        if (tilted.length && asleep && elapsed < 9000) {
-          tilted.forEach((d) => {
-            d.body.wakeUp();
-            const p = d.body.position, len = Math.hypot(p.x, p.z) || 1; // poussé vers le centre, loin des bords
-            d.body.velocity.set((-p.x / len) * rand(1.5, 3), 4, (-p.z / len) * rand(1.5, 3));
-            d.body.angularVelocity.set(rand(-6, 6), rand(-6, 6), rand(-6, 6));
-          });
-        } else {
-          this.rolling = false;
-          this.fadeAt = t + FADE_DELAY;
-          this.onSettle?.(this.dice.map((d) => this.topValue(d).val));
-        }
+    if (this.rolling && this.replay) {
+      // relecture du lancer pré-calculé, avec interpolation entre deux pas de physique
+      const { frames, events, levels } = this.replay;
+      const fp = ((performance.now() - this.rollStart) / 1000) / STEP;
+      const last = frames.length - 1;
+      const f0 = Math.min(Math.floor(fp), last), f1 = Math.min(f0 + 1, last), a = Math.min(1, fp - f0);
+      const qa = new THREE.Quaternion(), qb = new THREE.Quaternion();
+      this.dice.forEach((dd, k) => {
+        const A = frames[f0][k], B = frames[f1][k];
+        dd.mesh.position.set(A[0] + (B[0] - A[0]) * a, A[1] + (B[1] - A[1]) * a, A[2] + (B[2] - A[2]) * a);
+        qa.set(A[3], A[4], A[5], A[6]); qb.set(B[3], B[4], B[5], B[6]);
+        dd.mesh.quaternion.slerpQuaternions(qa, qb, a);
+      });
+      while (this.replay.next < events.length && events[this.replay.next].f <= fp) {
+        const e = events[this.replay.next++];
+        if (this.sound) this.audio.impact(e.kind, e.v);
       }
+      this.audio.rolling(this.sound ? levels[f0] : 0);
+      if (fp >= last) {
+        this.replay = null;
+        this.rolling = false;
+        this.audio.rolling(0);
+        this.dice.forEach((dd) => this.sync(dd, true));
+        this.fadeAt = t + FADE_DELAY;
+        this.onSettle?.(this.dice.map((dd) => this.topValue(dd).val));
+      }
+    } else {
+      this.world.step(STEP, dt, 12);
+      this.dice.forEach((dd) => this.sync(dd, true));
+      this.audio.rolling(0);
     }
     // dès l'arrêt, les faces des côtés s'effacent progressivement en 2 s (seule la face du dessus reste)
     if (this.fadeAt != null && !this.rolling && t > this.fadeAt) {

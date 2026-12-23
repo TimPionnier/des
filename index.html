@@ -146,6 +146,13 @@
   <div class="modal">
     <header><h2>Réglages</h2><button class="close" id="closeSettings" aria-label="Fermer">×</button></header>
     <div class="field"><span>Nombre de dés</span><div class="seg" data-key="count"></div></div>
+    <div class="field"><span>Somme maximale</span>
+      <label class="volume">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 5H6l6 7-6 7h12"/></svg>
+        <input type="range" id="maxSum" step="1" aria-label="Somme maximale">
+        <output id="maxSumValue"></output>
+      </label>
+    </div>
     <div class="field"><span>Visuel</span><div class="seg" data-key="style"></div></div>
     <div class="field"><span>Vue</span><div class="seg" data-key="view"></div></div>
     <div class="field"><span>Taille des dés</span>
@@ -175,8 +182,8 @@
 </dialog>
 
 <script type="module">
-import { DiceTable } from './dice3d.js?v=14';
-import { drawFace } from './faces.js?v=14';
+import { DiceTable } from './dice3d.js?v=15';
+import { drawFace } from './faces.js?v=15';
 
 const OPTIONS = {
   count: [['1', '1'], ['2', '2'], ['3', '3'], ['4', '4'], ['5', '5']],
@@ -192,6 +199,9 @@ delete settings.sound;
 delete settings.mode; // tous les lancers se font au gobelet
 settings.volume = Math.max(0, Math.min(100, Math.round(+settings.volume))) || 0;
 settings.size = Math.max(100, Math.min(200, Math.round(+settings.size))) || 100;
+// somme maximale d'un tirage : de n (que des 1) à 6n (que des 6) ; par défaut le maximum
+const sumRange = () => [+settings.count, 6 * +settings.count];
+{ const [lo, hi] = sumRange(); settings.maxSum = Math.max(lo, Math.min(hi, Math.round(+settings.maxSum) || hi)); }
 
 const $ = (id) => document.getElementById(id);
 const table = new DiceTable($('table'));
@@ -217,6 +227,15 @@ function applySize() {
   table.setSize(v / 100);
 }
 applySize();
+function applyMaxSum() {
+  const [lo, hi] = sumRange();
+  const el = $('maxSum');
+  el.min = lo; el.max = hi; el.value = settings.maxSum;
+  el.style.setProperty('--p', ((settings.maxSum - lo) / (hi - lo)) * 100 + '%');
+  $('maxSumValue').textContent = settings.maxSum;
+  table.maxSum = settings.maxSum;
+}
+applyMaxSum();
 // les dés ne doivent pas rouler sous la barre du bas
 const fitToBar = () => table.setInsetBottom($('bar').offsetHeight);
 new ResizeObserver(fitToBar).observe($('bar'));
@@ -301,13 +320,24 @@ document.querySelectorAll('.seg').forEach((seg) => seg.addEventListener('click',
   renderSettings();
   if (key === 'style') await table.setStyle(v);
   if (key === 'view') table.setView(v);
-  if (key === 'count') needsRoll = true; // appliqué à la fermeture des réglages
+  if (key === 'count') {
+    settings.maxSum = sumRange()[1]; // nouveau nombre de dés : la somme maximale repart au maximum
+    applyMaxSum();
+    localStorage.setItem('des-reglages', JSON.stringify(settings));
+    needsRoll = true; // appliqué à la fermeture des réglages
+  }
 }));
 let needsRoll = false;
 $('size').addEventListener('input', (e) => {
   settings.size = +e.target.value;
   applySize();
   localStorage.setItem('des-reglages', JSON.stringify(settings));
+});
+$('maxSum').addEventListener('input', (e) => {
+  settings.maxSum = +e.target.value;
+  applyMaxSum();
+  localStorage.setItem('des-reglages', JSON.stringify(settings));
+  if (values && values.reduce((a, b) => a + b, 0) > settings.maxSum) needsRoll = true; // tirage affiché trop grand
 });
 $('volume').addEventListener('input', (e) => {
   settings.volume = +e.target.value;
